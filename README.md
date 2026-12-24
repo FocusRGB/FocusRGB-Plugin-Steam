@@ -2,7 +2,7 @@
 
 This official [FocusRGB](https://github.com/FocusRGB/FocusRGB) discovery plugin reads the current
 Windows user's local Steam library metadata and app manifests. It returns installed games and the
-file names of executables found below each game's installation directory through the FocusRGB 1.2
+file names of executables found below each game's installation directory through the FocusRGB 1.8
 `catalog/list(game)` contract.
 
 The plugin does not start Steam, launch games, inspect running processes or memory, collect
@@ -19,7 +19,7 @@ Cancellation stops waiting immediately, and plugin shutdown cancels the shared s
 filesystem call cannot be forcibly interrupted, but it never spawns duplicate scans or holds up
 a catalog response beyond its budget.
 
-## Optional paths
+## Configure Steam
 
 Configure the plugin from FocusRGB's Plugins tab. `steamRoot` overrides automatic detection;
 `extraLibraryFolders` is a JSON array of additional library roots. Both default to empty, leaving
@@ -28,14 +28,22 @@ accessible and contain `steamapps`; UNC/network and relative paths are rejected.
 removed case-insensitively. A scan still reads at most 64 combined libraries and 4096 manifests,
 with the three-second response budget and persisted cache described above.
 
+In **Discovery**, enable **Hide unavailable games** (`hideUnavailableGames`) to omit games
+with missing installation folders or no recognized Windows executable. It defaults to off,
+including for older settings. The cache always keeps the full catalog.
+
+**Status** shows the detected or configured Steam path and the last complete scan's distinct
+library count and game total before filtering. Counts show "Not scanned yet" until a scan
+finishes. Reopen Configure to see background updates. These values come from `defaults.json`
+and are omitted when saving settings.
+
 Settings live in `settings.json` under `FOCUSRGB_PLUGIN_DATA_DIRECTORY`, outside the package.
 Saving in the host restarts the plugin; invalid settings disable discovery with a Configure
-message rather than crashing or reading arbitrary paths. The shipped settings schema requires
-a host supporting camelCase setting IDs ([host compatibility PR #144](https://github.com/FocusRGB/FocusRGB/pull/144)).
+message rather than crashing or reading arbitrary paths. The Configure layout requires a protocol 1.8 host.
 
 ## Build and test
 
-`FocusRgb.PluginSdk` 1.2.0 restores from nuget.org without repository credentials:
+`FocusRgb.PluginSdk` 1.8.0 restores from nuget.org without repository credentials:
 
 ```powershell
 dotnet restore FocusRGB-Plugin-Steam.slnx

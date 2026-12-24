@@ -1,3 +1,4 @@
+using System.Text.Json;
 using FocusRgb.Contracts;
 
 namespace FocusRgb.Plugin.Steam.Tests
@@ -82,6 +83,48 @@ namespace FocusRgb.Plugin.Steam.Tests
             {
                 await plugin.ShutdownAsync(TestContext.Current.CancellationToken);
                 release.TrySetResult(null);
+            }
+        }
+
+        [Theory]
+        [InlineData(false)]
+        [InlineData(true)]
+        public async Task ListCatalogAsync_FiltersOnlyResponses_WhenHidingUnavailableGames(bool hide)
+        {
+            var data = Directory.CreateTempSubdirectory("steam-filter-");
+            try
+            {
+                var apps = data.CreateSubdirectory("steamapps");
+                var install = apps.CreateSubdirectory(Path.Combine("common", "Synthetic Dota"));
+                File.WriteAllBytes(Path.Combine(install.FullName, "game.exe"), []);
+                foreach (var fixture in Directory.GetFiles(Path.Combine(AppContext.BaseDirectory, "Fixtures"), "*.acf"))
+                {
+                    File.Copy(fixture, Path.Combine(apps.FullName, Path.GetFileName(fixture)));
+                }
+                File.WriteAllText(Path.Combine(data.FullName, "settings.json"),
+                    JsonSerializer.Serialize(new { hideUnavailableGames = hide }));
+                var request = new CatalogListParameters { Kind = "game" };
+                var token = TestContext.Current.CancellationToken;
+                using var plugin = new SteamPlugin(new StubLocator(data.FullName), dataDirectory: data.FullName);
+                var result = await plugin.ListCatalogAsync(request, token);
+
+                string[] expected = hide ? ["570"] : ["570", "730"];
+                Assert.Equal(expected, result.Items.Select(item => item.ResourceId).Order());
+                Assert.NotNull(result.RefreshedAt);
+                using var defaults = JsonDocument.Parse(File.ReadAllText(Path.Combine(data.FullName, "defaults.json")));
+                Assert.Equal("2", defaults.RootElement.GetProperty("gameCount").GetString());
+
+                using var offline = new SteamPlugin(new StubLocator(null), dataDirectory: data.FullName);
+                var cached = await offline.ListCatalogAsync(request, token);
+                Assert.Equal(expected, cached.Items.Select(item => item.ResourceId).Order());
+                Assert.Null(cached.RefreshedAt);
+                Assert.Equal("catalog-scan-incomplete", cached.Reason!.Code);
+                using var cache = JsonDocument.Parse(File.ReadAllText(Path.Combine(data.FullName, "catalog-cache.json")));
+                Assert.Equal(2, cache.RootElement.GetProperty("items").GetArrayLength());
+            }
+            finally
+            {
+                data.Delete(recursive: true);
             }
         }
 

@@ -17,6 +17,9 @@ namespace FocusRgb.Plugin.Steam.Tests
             using var defaults = JsonDocument.Parse(File.ReadAllText(Path.Combine(data, "defaults.json")));
             Assert.Equal(root, defaults.RootElement.GetProperty("steamRoot").GetString());
             Assert.Equal(root, Assert.Single(defaults.RootElement.GetProperty("extraLibraryFolders").EnumerateArray()).GetString());
+            Assert.Equal(root, defaults.RootElement.GetProperty("steamStatus").GetString());
+            Assert.Equal("Not scanned yet", defaults.RootElement.GetProperty("libraryCount").GetString());
+            Assert.Equal("Not scanned yet", defaults.RootElement.GetProperty("gameCount").GetString());
             Assert.False(File.Exists(Path.Combine(data, "settings.json")));
             Assert.Empty(Directory.GetFiles(data, "*.tmp"));
         }
@@ -31,8 +34,26 @@ namespace FocusRgb.Plugin.Steam.Tests
             using var plugin = new SteamPlugin(new FixedLocator(root), dataDirectory: _directory);
             await plugin.GetStatusAsync(TestContext.Current.CancellationToken);
             Assert.Equal(original, File.ReadAllText(path));
-            SteamLibrarySettings.WriteDetectedDefaults(path, root);
+            new SteamLibrarySettings.DefaultsWriter(path).WriteDetectedDefaults(root);
             Assert.Equal(original, File.ReadAllText(path));
+        }
+
+        [Fact]
+        public async Task Defaults_KeepCompleteCounts_WhenDetectionAndScansRace()
+        {
+            var root = Library("Detected", "1", "Example");
+            var writer = new SteamLibrarySettings.DefaultsWriter(_directory);
+            var token = TestContext.Current.CancellationToken;
+            await Task.WhenAll(
+                Task.Run(() => writer.WriteDetectedDefaults(root), token),
+                Task.Run(() => writer.WriteCompletedScan(2, 7), token));
+            writer.WriteDetectedDefaults(root);
+
+            using var defaults = JsonDocument.Parse(File.ReadAllText(Path.Combine(_directory, "defaults.json")));
+            Assert.Equal("2", defaults.RootElement.GetProperty("libraryCount").GetString());
+            Assert.Equal(root, defaults.RootElement.GetProperty("steamStatus").GetString());
+            Assert.Equal("7", defaults.RootElement.GetProperty("gameCount").GetString());
+            Assert.Empty(Directory.GetFiles(_directory, "*.tmp"));
         }
 
         private sealed class FixedLocator(string root) : ISteamRootLocator
@@ -51,11 +72,16 @@ namespace FocusRgb.Plugin.Steam.Tests
             var value = modern ? "{ \"path\" " + path + " }" : path;
             File.WriteAllText(Path.Combine(root, "steamapps", "libraryfolders.vdf"),
                 "\"libraryfolders\" { \"0\" " + value + " \"1\" " + value + " \"2\" \"relative\" }");
-            SteamLibrarySettings.WriteDetectedDefaults(_directory, root);
+            new SteamLibrarySettings.DefaultsWriter(_directory).WriteDetectedDefaults(root);
             using var defaults = JsonDocument.Parse(File.ReadAllText(Path.Combine(_directory, "defaults.json")));
             var folders = defaults.RootElement.GetProperty("extraLibraryFolders").EnumerateArray().Select(item => item.GetString()).ToArray();
             Assert.Equal(new[] { root, extra }, folders);
-            File.Copy(Path.Combine(_directory, "defaults.json"), Path.Combine(_directory, "settings.json"));
+            File.WriteAllText(Path.Combine(_directory, "settings.json"), JsonSerializer.Serialize(new
+            {
+                steamRoot = defaults.RootElement.GetProperty("steamRoot"),
+                extraLibraryFolders = folders,
+                hideUnavailableGames = false
+            }));
             var settings = SteamLibrarySettings.Load(_directory);
             Assert.Null(settings.Error);
             Assert.Equal(root, settings.SteamRoot);
@@ -69,7 +95,7 @@ namespace FocusRgb.Plugin.Steam.Tests
         {
             var root = Library("Root", "1", "First");
             File.WriteAllText(Path.Combine(root, "steamapps", "libraryfolders.vdf"), oversized ? new string('x', 4 * 1024 * 1024 + 1) : "\"broken\" {");
-            SteamLibrarySettings.WriteDetectedDefaults(_directory, root);
+            new SteamLibrarySettings.DefaultsWriter(_directory).WriteDetectedDefaults(root);
             using var defaults = JsonDocument.Parse(File.ReadAllText(Path.Combine(_directory, "defaults.json")));
             Assert.Equal(root, Assert.Single(defaults.RootElement.GetProperty("extraLibraryFolders").EnumerateArray()).GetString());
         }
@@ -93,8 +119,11 @@ namespace FocusRgb.Plugin.Steam.Tests
             {
                 steamRoot = primary, extraLibraryFolders = new[] { primary, extra, extra.ToUpperInvariant() }
             }));
+            File.WriteAllText(Path.Combine(primary, "steamapps", "libraryfolders.vdf"),
+                "\"libraryfolders\" { \"1\" " + JsonSerializer.Serialize(extra + Path.DirectorySeparatorChar) + " }");
             var settings = SteamLibrarySettings.Load(_directory);
             Assert.Null(settings.Error);
+            Assert.False(settings.HideUnavailableGames);
             Assert.Equal(2, settings.ExtraLibraryFolders.Count);
             using var plugin = new SteamPlugin(new ThrowingLocator(), dataDirectory: _directory);
 
@@ -103,6 +132,9 @@ namespace FocusRgb.Plugin.Steam.Tests
             Assert.Equal(["570", "730"], catalog.Items.Select(item => item.ResourceId).Order());
             Assert.All(catalog.Items, item => Assert.True(item.Available));
             Assert.NotNull(catalog.RefreshedAt);
+            using var defaults = JsonDocument.Parse(File.ReadAllText(Path.Combine(_directory, "defaults.json")));
+            Assert.Equal("2", defaults.RootElement.GetProperty("libraryCount").GetString());
+            Assert.Equal("2", defaults.RootElement.GetProperty("gameCount").GetString());
         }
 
         [Fact]
@@ -121,6 +153,11 @@ namespace FocusRgb.Plugin.Steam.Tests
         }
 
         [Theory]
+        [InlineData("""{"hideUnavailableGames":"true"}""")]
+        [InlineData("""{"hideUnavailableGames":null}""")]
+        [InlineData("""{"hideUnavailableGames":1}""")]
+        [InlineData("""{"hideUnavailableGames":true,"hideUnavailableGames":false}""")]
+        [InlineData("""{"gameCount":"1"}""")]
         [InlineData("{broken")]
         [InlineData("{\"steamRoot\":1}")]
         [InlineData("{\"steamRoot\":\"relative/path\"}")]
@@ -172,6 +209,23 @@ namespace FocusRgb.Plugin.Steam.Tests
             Assert.Equal("", fields["steamRoot"].GetProperty("default").GetString());
             Assert.Equal("json", fields["extraLibraryFolders"].GetProperty("type").GetString());
             Assert.Empty(fields["extraLibraryFolders"].GetProperty("default").EnumerateArray());
+            Assert.Equal("boolean", fields["hideUnavailableGames"].GetProperty("type").GetString());
+            Assert.False(fields["hideUnavailableGames"].GetProperty("default").GetBoolean());
+            foreach (var id in new[] { "steamStatus", "libraryCount", "gameCount" })
+            {
+                Assert.True(fields[id].GetProperty("readOnly").GetBoolean());
+                Assert.Equal("string", fields[id].GetProperty("type").GetString());
+                Assert.Equal("Not scanned yet", fields[id].GetProperty("default").GetString());
+            }
+
+            var layout = schema.RootElement.GetProperty("layout").EnumerateArray().ToArray();
+            Assert.All(layout, section => Assert.Equal("section", section.GetProperty("type").GetString()));
+            Assert.Equal(["Steam Libraries", "Discovery", "Status"], layout.Select(section => section.GetProperty("title").GetString()));
+            var items = layout.SelectMany(section => section.GetProperty("items").EnumerateArray()).ToArray();
+            Assert.Equal("info", items[0].GetProperty("type").GetString());
+            Assert.Contains("steamapps", items[0].GetProperty("text").GetString(), StringComparison.Ordinal);
+            Assert.Equal(fields.Keys.Order(), items.Where(item => item.GetProperty("type").GetString() == "field")
+                .Select(item => item.GetProperty("id").GetString()).Order());
         }
 
         private string Library(string directory, string appId, string name)

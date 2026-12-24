@@ -1,6 +1,6 @@
 {
   "schemaVersion": 1,
-  "description": "Optional local Steam paths. Leave defaults empty to use automatic detection and libraryfolders.vdf. Paths must contain steamapps; network and relative paths are rejected. Restart after saving.",
+  "description": "Choose where FocusRGB looks for Steam games and which games appear in FocusRGB.",
   "fields": [
     {
       "id": "steamRoot",
@@ -17,6 +17,61 @@
       "type": "json",
       "format": "directory-list",
       "default": []
+    },
+    {
+      "id": "hideUnavailableGames",
+      "displayName": "Hide unavailable games",
+      "description": "Hide games with a missing installation folder or no Windows .exe.",
+      "type": "boolean",
+      "default": false
+    },
+    {
+      "id": "steamStatus",
+      "displayName": "Steam installation",
+      "type": "string",
+      "readOnly": true,
+      "default": "Not scanned yet"
+    },
+    {
+      "id": "libraryCount",
+      "displayName": "Libraries scanned",
+      "type": "string",
+      "readOnly": true,
+      "default": "Not scanned yet"
+    },
+    {
+      "id": "gameCount",
+      "displayName": "Games found before filtering",
+      "type": "string",
+      "readOnly": true,
+      "default": "Not scanned yet"
+    }
+  ],
+  "layout": [
+    {
+      "type": "section",
+      "title": "Steam Libraries",
+      "items": [
+        { "type": "info", "text": "FocusRGB detects Steam and reads libraryfolders.vdf automatically. Each path must be an absolute, accessible local folder containing steamapps." },
+        { "type": "field", "id": "steamRoot" },
+        { "type": "field", "id": "extraLibraryFolders" }
+      ]
+    },
+    {
+      "type": "section",
+      "title": "Discovery",
+      "items": [
+        { "type": "field", "id": "hideUnavailableGames" }
+      ]
+    },
+    {
+      "type": "section",
+      "title": "Status",
+      "items": [
+        { "type": "field", "id": "steamStatus" },
+        { "type": "field", "id": "libraryCount" },
+        { "type": "field", "id": "gameCount" }
+      ]
     }
   ]
 }
