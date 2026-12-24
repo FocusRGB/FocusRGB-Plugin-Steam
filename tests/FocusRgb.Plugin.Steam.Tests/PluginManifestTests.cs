@@ -11,6 +11,9 @@ namespace FocusRgb.Plugin.Steam.Tests
             using var manifest = JsonDocument.Parse(
                 File.ReadAllText(Path.Combine(AppContext.BaseDirectory, "focusrgb-plugin.json")));
 
+            Assert.Equal("Steam", manifest.RootElement.GetProperty("displayName").GetString());
+            Assert.Equal("0.1.2", manifest.RootElement.GetProperty("version").GetString());
+            Assert.Equal("1.8", manifest.RootElement.GetProperty("contractVersion").GetString());
             Assert.Equal(ContractVersion.Current,
                 manifest.RootElement.GetProperty("contractVersion").GetString());
             Assert.Equal(typeof(SteamPlugin).Assembly.GetName().Version!.ToString(3),
