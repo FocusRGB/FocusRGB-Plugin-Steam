@@ -278,6 +278,10 @@ namespace FocusRgb.Plugin.Steam.Tests
                 timeout.CancelAfter(TimeSpan.FromSeconds(5));
                 while (restarted.IsScanIncomplete) await Task.Delay(10, timeout.Token);
 
+                using var defaults = System.Text.Json.JsonDocument.Parse(File.ReadAllText(Path.Combine(data, "defaults.json")));
+                Assert.Equal("1", defaults.RootElement.GetProperty("gameCount").GetString());
+                Assert.Equal("1", defaults.RootElement.GetProperty("libraryCount").GetString());
+
                 // No second request triggered completion: the background scan reconciled and saved removals.
                 using var saved = System.Text.Json.JsonDocument.Parse(await File.ReadAllTextAsync(
                     persistedPath, TestContext.Current.CancellationToken));
@@ -330,6 +334,36 @@ namespace FocusRgb.Plugin.Steam.Tests
 
             Assert.Single(await restarted.ReadAsync(TestContext.Current.CancellationToken));
             Assert.True(restarted.IsScanIncomplete);
+        }
+
+        [Fact]
+        public async Task ReadAsync_PreservesStatus_WhenNextScanFails()
+        {
+            var apps = Path.Combine(_directory, "steamapps");
+            CopyFixture("appmanifest_570.acf", apps);
+            using var reader = new SteamCatalogReader(new StubLocator(_directory), dataDirectory: _directory);
+            await reader.ReadAsync(TestContext.Current.CancellationToken);
+            var path = Path.Combine(_directory, "defaults.json");
+            var complete = File.ReadAllText(path);
+            File.WriteAllText(Path.Combine(apps, "libraryfolders.vdf"), "{broken");
+            File.Delete(Path.Combine(apps, "appmanifest_570.acf"));
+
+            await reader.ReadAsync(TestContext.Current.CancellationToken);
+
+            Assert.True(reader.IsScanIncomplete);
+            Assert.Equal(complete, File.ReadAllText(path));
+        }
+
+        [Fact]
+        public async Task ReadAsync_Completes_WhenDefaultsCannotBeReplaced()
+        {
+            CopyFixture("appmanifest_570.acf", Path.Combine(_directory, "steamapps"));
+            Directory.CreateDirectory(Path.Combine(_directory, "defaults.json"));
+            using var reader = new SteamCatalogReader(new StubLocator(_directory), dataDirectory: _directory);
+
+            Assert.Single(await reader.ReadAsync(TestContext.Current.CancellationToken));
+            Assert.False(reader.IsScanIncomplete);
+            Assert.Empty(Directory.GetFiles(_directory, "*.tmp"));
         }
 
         public void Dispose()

@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Security;
 using System.Text.Json;
 
@@ -7,6 +8,7 @@ namespace FocusRgb.Plugin.Steam
     {
         public string? SteamRoot { get; private init; }
         public IReadOnlyList<string> ExtraLibraryFolders { get; private init; } = [];
+        public bool HideUnavailableGames { get; private init; }
         public string? Error { get; private init; }
 
         public static SteamLibrarySettings Load(string? dataDirectory)
@@ -21,9 +23,18 @@ namespace FocusRgb.Plugin.Steam
                 using var document = JsonDocument.Parse(File.ReadAllText(path));
                 var root = document.RootElement;
                 if (root.ValueKind != JsonValueKind.Object
-                    || root.EnumerateObject().Any(field => field.Name is not ("steamRoot" or "extraLibraryFolders"))
+                    || root.EnumerateObject().Any(field => field.Name is not ("steamRoot" or "extraLibraryFolders" or "hideUnavailableGames"))
                     || root.EnumerateObject().Select(field => field.Name).Distinct(StringComparer.Ordinal).Count() != root.EnumerateObject().Count())
-                    return Invalid("Plugin settings must contain only steamRoot and extraLibraryFolders.");
+                    return Invalid("Plugin settings must contain only steamRoot, extraLibraryFolders and hideUnavailableGames.");
+                var hideUnavailable = false;
+                if (root.TryGetProperty("hideUnavailableGames", out var hide))
+                {
+                    if (hide.ValueKind is not (JsonValueKind.True or JsonValueKind.False))
+                    {
+                        return Invalid("hideUnavailableGames must be a boolean.");
+                    }
+                    hideUnavailable = hide.GetBoolean();
+                }
                 string? steamRoot = null;
                 if (root.TryGetProperty("steamRoot", out var configured))
                 {
@@ -44,7 +55,7 @@ namespace FocusRgb.Plugin.Steam
                         extra.Add(NormalizeLibrary(folder.GetString()!));
                     }
                 }
-                return new() { SteamRoot = steamRoot, ExtraLibraryFolders = [.. extra] };
+                return new() { SteamRoot = steamRoot, ExtraLibraryFolders = [.. extra], HideUnavailableGames = hideUnavailable };
             }
             catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or SecurityException
                 or JsonException or ArgumentException or NotSupportedException or FormatException)
@@ -53,35 +64,75 @@ namespace FocusRgb.Plugin.Steam
             }
         }
 
-        public static void WriteDetectedDefaults(string? dataDirectory, string? detectedRoot)
+        internal sealed class DefaultsWriter(string? dataDirectory)
         {
-            if (string.IsNullOrWhiteSpace(dataDirectory)) return;
-            try
+            private readonly Lock _gate = new();
+            private string? _root;
+            private (int Libraries, int Games)? _completed;
+            private IReadOnlyList<string> _libraries = [];
+
+            public void WriteDetectedDefaults(string? detectedRoot)
             {
-                var root = "";
-                if (!string.IsNullOrWhiteSpace(detectedRoot))
+                lock (_gate)
                 {
-                    try { root = NormalizeLibrary(detectedRoot); }
-                    catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or SecurityException
-                        or ArgumentException or NotSupportedException or FormatException) { }
-                }
-                Directory.CreateDirectory(dataDirectory);
-                var path = Path.Combine(dataDirectory, "defaults.json");
-                var temporary = path + ".tmp";
-                try
-                {
-                    File.WriteAllText(temporary, JsonSerializer.Serialize(new { steamRoot = root, extraLibraryFolders = DetectedLibraries(root) }));
-                    File.Move(temporary, path, true);
-                }
-                finally
-                {
-                    if (File.Exists(temporary)) File.Delete(temporary);
+                    if (_root is not null || string.IsNullOrWhiteSpace(dataDirectory))
+                    {
+                        return;
+                    }
+                    _root = "";
+                    if (!string.IsNullOrWhiteSpace(detectedRoot))
+                    {
+                        try { _root = NormalizeLibrary(detectedRoot); }
+                        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or SecurityException
+                            or ArgumentException or NotSupportedException or FormatException) { }
+                    }
+                    _libraries = DetectedLibraries(_root);
+                    Write();
                 }
             }
-            catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or SecurityException
-                or ArgumentException or NotSupportedException)
+
+            public void WriteCompletedScan(int libraries, int games)
             {
-                // Display defaults are optional; failure must not disable discovery or modify saved settings.
+                lock (_gate)
+                {
+                    _completed = (libraries, games);
+                    Write();
+                }
+            }
+
+            private void Write()
+            {
+                if (string.IsNullOrWhiteSpace(dataDirectory) || _root is null)
+                {
+                    return;
+                }
+                try
+                {
+                    Directory.CreateDirectory(dataDirectory);
+                    var path = Path.Combine(dataDirectory, "defaults.json");
+                    var temporary = path + ".tmp";
+                    try
+                    {
+                        File.WriteAllText(temporary, JsonSerializer.Serialize(new
+                        {
+                            steamRoot = _root,
+                            extraLibraryFolders = _libraries,
+                            steamStatus = _root.Length == 0 ? "Not detected" : _root,
+                            libraryCount = _completed?.Libraries.ToString(CultureInfo.InvariantCulture) ?? "Not scanned yet",
+                            gameCount = _completed?.Games.ToString(CultureInfo.InvariantCulture) ?? "Not scanned yet"
+                        }));
+                        File.Move(temporary, path, true);
+                    }
+                    finally
+                    {
+                        if (File.Exists(temporary)) File.Delete(temporary);
+                    }
+                }
+                catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or SecurityException
+                    or ArgumentException or NotSupportedException)
+                {
+                    // Display defaults are optional; failure must not disable discovery or modify saved settings.
+                }
             }
         }
 

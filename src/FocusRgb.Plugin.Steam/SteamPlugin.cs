@@ -6,15 +6,14 @@ namespace FocusRgb.Plugin.Steam
     internal sealed class SteamPlugin : IFocusRgbPlugin, IDisposable
     {
         private readonly SteamCatalogReader _catalog;
-        private readonly string? _configurationError;
+        private readonly SteamLibrarySettings _settings;
 
         public SteamPlugin(ISteamRootLocator rootLocator, TimeSpan? scanBudget = null, string? dataDirectory = null)
         {
             dataDirectory ??= Environment.GetEnvironmentVariable("FOCUSRGB_PLUGIN_DATA_DIRECTORY");
-            var settings = SteamLibrarySettings.Load(dataDirectory);
-            _configurationError = settings.Error;
-            _catalog = new SteamCatalogReader(new ConfiguredRootLocator(rootLocator, settings.SteamRoot, dataDirectory), scanBudget,
-                dataDirectory, settings.ExtraLibraryFolders);
+            _settings = SteamLibrarySettings.Load(dataDirectory);
+            _catalog = new SteamCatalogReader(new ConfiguredRootLocator(rootLocator, _settings.SteamRoot), scanBudget,
+                dataDirectory, _settings.ExtraLibraryFolders);
         }
 
         public Task<InitializeResult> InitializeAsync(
@@ -28,15 +27,15 @@ namespace FocusRgb.Plugin.Steam
                 [
                     new PluginCapability
                     {
-                        Id = "game.catalog", Support = _configurationError is null ? "supported" : "unsupported",
-                        Reason = _configurationError is null ? null : UnsupportedReason(_configurationError)
+                        Id = "game.catalog", Support = _settings.Error is null ? "supported" : "unsupported",
+                        Reason = _settings.Error is null ? null : UnsupportedReason(_settings.Error)
                     }
                 ]
             });
 
         public Task<PluginStatusResult> GetStatusAsync(CancellationToken cancellationToken) =>
-            Task.FromResult(_configurationError is not null
-                ? new PluginStatusResult { Availability = "unavailable", Reason = UnsupportedReason(_configurationError) }
+            Task.FromResult(_settings.Error is not null
+                ? new PluginStatusResult { Availability = "unavailable", Reason = UnsupportedReason(_settings.Error) }
                 : _catalog.IsInstalled
                 ? new PluginStatusResult { Availability = "available" }
                 : new PluginStatusResult
@@ -53,7 +52,7 @@ namespace FocusRgb.Plugin.Steam
             CatalogListParameters parameters,
             CancellationToken cancellationToken)
         {
-            if (_configurationError is not null) return Unsupported(_configurationError);
+            if (_settings.Error is not null) return Unsupported(_settings.Error);
             if (!string.Equals(parameters.Kind, "game", StringComparison.Ordinal))
             {
                 return Unsupported("Steam provides only an installed-game catalog.");
@@ -65,7 +64,7 @@ namespace FocusRgb.Plugin.Steam
             {
                 Support = "supported",
                 RefreshedAt = incomplete ? null : DateTimeOffset.UtcNow,
-                Items = items,
+                Items = _settings.HideUnavailableGames ? [.. items.Where(item => item.Available == true)] : items,
                 Reason = incomplete ? new PluginReason
                 {
                     Code = "catalog-scan-incomplete",
@@ -95,19 +94,9 @@ namespace FocusRgb.Plugin.Steam
 
         public void Dispose() => _catalog.Dispose();
 
-        private sealed class ConfiguredRootLocator(ISteamRootLocator fallback, string? configured, string? dataDirectory) : ISteamRootLocator
+        private sealed class ConfiguredRootLocator(ISteamRootLocator fallback, string? configured) : ISteamRootLocator
         {
-            private int _defaultsWritten;
-
-            public string? FindSteamRoot()
-            {
-                var root = configured ?? fallback.FindSteamRoot();
-                if (Interlocked.Exchange(ref _defaultsWritten, 1) == 0)
-                {
-                    SteamLibrarySettings.WriteDetectedDefaults(dataDirectory, root);
-                }
-                return root;
-            }
+            public string? FindSteamRoot() => configured ?? fallback.FindSteamRoot();
         }
 
         private static PluginCatalogResult Unsupported(string message) => new()

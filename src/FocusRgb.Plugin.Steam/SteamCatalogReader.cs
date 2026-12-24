@@ -28,6 +28,7 @@ namespace FocusRgb.Plugin.Steam
         private readonly object _scanGate = new();
         private readonly CancellationTokenSource _lifetime = new();
         private readonly TimeSpan _scanBudget = scanBudget ?? TimeSpan.FromSeconds(3);
+        private readonly SteamLibrarySettings.DefaultsWriter _defaults = new(dataDirectory);
         private Task? _scanTask;
         private bool _incomplete;
         private bool _disposed;
@@ -91,7 +92,7 @@ namespace FocusRgb.Plugin.Steam
                     _persistedLoaded = true;
                 }
                 _scanFailed = false;
-                await ScanAsync(lifetimeToken).ConfigureAwait(false);
+                var libraryCount = await ScanAsync(lifetimeToken).ConfigureAwait(false);
                 if (!_scanFailed)
                 {
                     List<PluginCatalogItem> complete;
@@ -103,6 +104,7 @@ namespace FocusRgb.Plugin.Steam
                         complete = [.. _lastComplete.Values];
                     }
                     await PersistCatalogAsync(complete, lifetimeToken).ConfigureAwait(false);
+                    _defaults.WriteCompletedScan(libraryCount, complete.Count);
                     Volatile.Write(ref _incomplete, false);
                 }
             }
@@ -112,17 +114,18 @@ namespace FocusRgb.Plugin.Steam
             }
         }
 
-        private async Task ScanAsync(CancellationToken cancellationToken)
+        private async Task<int> ScanAsync(CancellationToken cancellationToken)
         {
             if (!TryGetSteamRoot(out var steamRoot))
             {
                 cancellationToken.ThrowIfCancellationRequested();
                 _scanFailed = true;
-                return;
+                return 0;
             }
 
             var seenManifests = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-            foreach (var library in await ReadLibraryRootsAsync(steamRoot, cancellationToken).ConfigureAwait(false))
+            var libraries = await ReadLibraryRootsAsync(steamRoot, cancellationToken).ConfigureAwait(false);
+            foreach (var library in libraries)
             {
                 cancellationToken.ThrowIfCancellationRequested();
                 var steamApps = Path.Combine(library, "steamapps");
@@ -165,12 +168,13 @@ namespace FocusRgb.Plugin.Steam
                     _cache.Remove(removed);
                 }
             }
-
+            return libraries.Count;
         }
 
         private bool TryGetSteamRoot(out string steamRoot)
         {
             steamRoot = rootLocator.FindSteamRoot() ?? string.Empty;
+            _defaults.WriteDetectedDefaults(steamRoot);
             if (steamRoot.Length > 0 && !IsNetworkPath(steamRoot)
                 && Directory.Exists(Path.Combine(steamRoot, "steamapps"))) return true;
             steamRoot = extraLibraryFolders?.FirstOrDefault(path => !IsNetworkPath(path)
@@ -182,11 +186,11 @@ namespace FocusRgb.Plugin.Steam
             string steamRoot,
             CancellationToken cancellationToken)
         {
-            var roots = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { Path.GetFullPath(steamRoot) };
+            var roots = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { Path.TrimEndingDirectorySeparator(Path.GetFullPath(steamRoot)) };
             foreach (var extra in extraLibraryFolders ?? [])
             {
                 cancellationToken.ThrowIfCancellationRequested();
-                var fullPath = Path.GetFullPath(extra);
+                var fullPath = Path.TrimEndingDirectorySeparator(Path.GetFullPath(extra));
                 if (IsNetworkPath(fullPath)) { _scanFailed = true; continue; }
                 if (roots.Contains(fullPath)) continue;
                 if (roots.Count < MaximumLibraries) roots.Add(fullPath);
@@ -220,7 +224,7 @@ namespace FocusRgb.Plugin.Steam
                     };
                     if (!string.IsNullOrWhiteSpace(libraryPath))
                     {
-                        var fullPath = Path.GetFullPath(libraryPath);
+                        var fullPath = Path.TrimEndingDirectorySeparator(Path.GetFullPath(libraryPath));
                         if (!IsNetworkPath(fullPath) && !roots.Contains(fullPath))
                         {
                             if (roots.Count < MaximumLibraries) roots.Add(fullPath);
